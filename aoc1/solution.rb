@@ -1,5 +1,5 @@
 def solve(iter, sign)
-  iter.tally.sort_by { |k, v| sign * v }.map { |k, v| k }.take(3).inject(1, :*)
+  iter.tally.sort_by { |_, v| sign * v }.map(&:first).take(3).inject(1, :*)
 end
 
 def part1(iter) = solve(iter, -1)
