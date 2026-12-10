@@ -1,3 +1,5 @@
+require "fibonacci_heap"
+
 Point = Struct.new(:x, :y) do
   def +(other)
     self.class.new(x + other.x, y + other.y)
@@ -62,58 +64,35 @@ Map = Struct.new(:cells, :width, :height) do
     elsif point.x < 0 || point.x >= width
       "#"
     else
-      cells[y][x]
+      cells[point.y][point.x]
     end
   end
 
-  def floyd_warshall
-    num_nodes = @nodes.length
-    dist = []
-    num_nodes.times do
-      row = num_nodes.times.map { Float::INFINITY }
-      dist << row
-    end
-    @distances.each do |source, dests|
-      dests.each do |dest, weight|
-        dist[source][dest] = weight
+  def distances_to_shelter
+    distances = []
+    cells.each_with_index do |row, y|
+      row.chars.each_with_index do |cell, x|
+        distances << x.times.map { Float::INFINITY }
       end
     end
-    @nodes.keys.each do |node_id|
-      dist[node_id][node_id] = 0
-    end
-    (0...num_nodes).each do |k|
-      (0...num_nodes).each do |i|
-        (0...num_nodes).each do |j|
-          proposed = dist[i][k] + dist[k][j]
-          if proposed == 0 && (i != k || k != j)
-            raise "wat k=#{k}, i=#{i}, j=#{j}, i->k = #{dist[i][k]}, k->j = #{dist[k][j]}"
-          end
-          if proposed < dist[i][j]
-            dist[i][j] = proposed
+    @goals.each do |goal|
+      goal_c = @nodes[goal]
+      distances[goal_c.y][goal_c.x] = 0
+      seen = Set[goal]
+      q = [[goal, 0]]
+      until q.empty?
+        node, steps = q.shift
+        coord = @nodes[node]
+        distances[coord.y][coord.x] = steps
+        @distances[node].each do |dest, weight|
+          unless seen.include? dest
+            seen << dest
+            q << [dest, steps + 1]
           end
         end
       end
     end
-    dist
-  end
-
-  def bellman_ford(source)
-    num_nodes = @nodes.length
-    dist = {}
-    @nodes.keys.each do |node|
-      dist[node] = Float::INFINITY
-    end
-    dist[source] = 0
-    (num_nodes - 1).times do
-      @distances.each do |source, dests|
-        dests.each do |dest, weight|
-          if dist[source] + weight < dist[dest]
-            dist[dest] = dist[source] + weight
-          end
-        end
-      end
-    end
-    dist
+    distances
   end
 end
 
@@ -128,16 +107,74 @@ end
 
 def part1(maps)
   maps.inject(1) do |p, map|
-    d = map.starts.sum do |source|
-      dist = map.bellman_ford(source)
-      m = map.goals.map do |goal|
-        dist[goal]
-      end.min
-      m
+    distances = map.distances_to_shelter
+    d = map.starts.sum do |robot|
+      coord = map.nodes[robot]
+      score = distances[coord.y][coord.x]
+      score
     end
     p * d
   end
 end
 
+def part2_one(map)
+  distances = map.distances_to_shelter
+  initial_state = map.starts.map { map.nodes[it] }
+
+  heuristic = ->(state) { state.map { distances[it.y][it.x] }.max }
+
+  g_score = Hash.new { |h, k| h[k] = Float::INFINITY }
+  g_score[initial_state] = 0
+
+  f_score = Hash.new { |h, k| h[k] = Float::INFINITY }
+  f_score[initial_state] = heuristic.call(initial_state)
+
+  open_heap = FibonacciHeap::Heap.new
+  initial_node = FibonacciHeap::Node.new(f_score[initial_state], initial_state)
+  open_set = {initial_state => initial_node}
+  open_heap.insert(initial_node)
+
+  until open_set.empty?
+    current_node = open_heap.pop
+    current = current_node.value
+    if heuristic.call(current) == 0
+      return g_score[current]
+    end
+    open_set.delete(current)
+
+    [UP, DOWN, LEFT, RIGHT].each do |dir|
+      neighbor = current.map do |p|
+        np = p + dir
+        if map.get(np) != "#"
+          np
+        else
+          p
+        end
+      end
+      tentative_g_score = g_score[current] + 1
+      if tentative_g_score < g_score[neighbor]
+        g_score[neighbor] = tentative_g_score
+        f_score[neighbor] = tentative_g_score + heuristic.call(neighbor)
+        if open_set.include?(neighbor)
+          node = open_set[neighbor]
+          open_heap.decrease_key(node, f_score[neighbor])
+        else
+          node = FibonacciHeap::Node.new(f_score[neighbor], neighbor)
+          open_heap.insert(node)
+          open_set[neighbor] = node
+        end
+      end
+    end
+  end
+  raise "A* failed to converge"
+end
+
+def part2(maps)
+  maps.inject(1) do |p, map|
+    part2_one(map) * p
+  end
+end
+
 maps = read_input
 puts "Part 1: #{part1(maps)}"
+puts "Part 2: #{part2(maps)}"
