@@ -1,17 +1,37 @@
+UNBOUNDED = 1 << 64
+
 Condition = Struct.new(:op, :value) do
-  def doesnt_apply(acc)
+  def doesnt_apply?(acc)
     if op == :>
       acc <= value
     elsif op == :<
       acc >= value
+    else
+      raise "unhandled op #{op}"
     end
   end
+
+  def ranges
+    if op == :<
+      [VRange.new(-1 * UNBOUNDED, value - 1), VRange.new(value, UNBOUNDED)]
+    elsif op == :>
+      [VRange.new(value + 1, UNBOUNDED), VRange.new(-1 * UNBOUNDED, value)]
+    else
+      raise "wat is #{op}"
+    end
+  end
+
+  def to_s
+    "[if acc #{op} #{value}]"
+  end
+
+  alias_method :inspect, :to_s
 end
 
 Instruction = Struct.new(:lhs, :op, :rhs, :condition) do
   def apply(acc, skip_cond = false)
     unless skip_cond
-      return acc if condition&.doesnt_apply(acc)
+      return acc if condition&.doesnt_apply?(acc)
     end
     lhs_val = (lhs == :acc) ? acc : lhs
     rhs_val = (rhs == :acc) ? acc : rhs
@@ -22,17 +42,52 @@ Instruction = Struct.new(:lhs, :op, :rhs, :condition) do
     (op == :+) ? :- : :+
   end
 
-  def invert
-    if lhs == :acc
-      Instruction.new(:acc, opp_op, rhs, condition)
-    elsif op == :-
-      Instruction.new(lhs, op, rhs, condition)
-    elsif op == :+
-      Instruction.new(:acc, :-, lhs, condition)
+  def to_s
+    "<acc = #{lhs} #{op} #{rhs} #{condition}>"
+  end
+end
+
+# INCLUSIVE range type
+VRange = Struct.new(:lower, :upper) do
+  def apply_inverted(instruction)
+    if instruction.op == :+
+      self.class.new(
+        lower - instruction.rhs,
+        upper - instruction.rhs
+      )
     else
-      raise "wat"
+      self.class.new(
+        instruction.lhs - upper,
+        instruction.lhs - lower
+      )
     end
   end
+
+  def length
+    upper - lower + 1
+  end
+
+  def is_empty?
+    lower > upper
+  end
+
+  def include?(value)
+    return false if value < lower
+    return false if value > upper
+    true
+  end
+
+  def to_s
+    "(#{(lower == (-1 * UNBOUNDED)) ? "∞" : lower}, #{(upper == UNBOUNDED) ? "∞" : upper})"
+  end
+
+  def intersect(other)
+    self.class.new(
+      [lower, other.lower].max, [upper, other.upper].min
+    )
+  end
+
+  alias_method :inspect, :to_s
 end
 
 def parse_operand(s)
@@ -72,6 +127,25 @@ def parse_input
   end
 end
 
+def compact_ranges(orig_list_of_ranges)
+  list_of_ranges = orig_list_of_ranges.sort_by { it.lower }
+  return list_of_ranges if list_of_ranges.length <= 1
+
+  ranges = []
+  current = list_of_ranges.shift
+  until list_of_ranges.empty?
+    next_range = list_of_ranges.shift
+    if next_range.lower > (current.upper + 1)
+      ranges << current
+      current = next_range
+    else
+      current = VRange.new(current.lower, [next_range.upper, current.upper].max)
+    end
+  end
+  ranges << current
+  ranges
+end
+
 def part1(instructions, start)
   acc = start
   instructions.each do |instruction|
@@ -81,33 +155,22 @@ def part1(instructions, start)
 end
 
 def part2(original_instructions)
-  instructions = original_instructions.reverse.map(&:invert)
-  final_value = 2026
-  results = Set[]
-  queue = [[final_value, 0]]
-  seen = Set[[final_value, 0]]
+  instructions = original_instructions.reverse
+  applies_ranges = [VRange.new(2026, 2026)]
 
-  until queue.empty?
-    acc, instruction_id = queue.shift
-    if instruction_id >= instructions.length
-      results << acc
-      next
-    end
-    instruction = instructions[instruction_id]
+  instructions.each do |instruction|
+    # apply the inverted instruction to each range (for if we took the condition)
+    next_applies_ranges = applies_ranges.map { it.apply_inverted(instruction) }
     unless instruction.condition.nil?
-      unless seen.include?([acc, instruction_id + 1])
-        queue << [acc, instruction_id + 1]
-        seen << [acc, instruction_id + 1]
-      end
+      inclusion, exclusion = instruction.condition.ranges
+      with_inclusion = next_applies_ranges.map { it.intersect(inclusion) }.filter { !it.is_empty? }
+      with_exclusion = applies_ranges.map { it.intersect(exclusion) }.filter { !it.is_empty? }
+      next_applies_ranges = compact_ranges(with_inclusion + with_exclusion)
     end
-    next_acc = instruction.apply(acc, true)
-    unless seen.include?([next_acc, instruction_id + 1])
-      queue << [next_acc, instruction_id + 1]
-      seen << [next_acc, instruction_id + 1]
-    end
+    applies_ranges = next_applies_ranges
   end
 
-  results.filter { part1(original_instructions, it) == 2026 }.count
+  applies_ranges.map { it.length }.sum
 end
 
 instructions = parse_input
